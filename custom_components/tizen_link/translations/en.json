@@ -1,0 +1,59 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect a TV",
+        "description": "Turn the TV on. After you submit the form, confirm the access request on the TV within 30 seconds.",
+        "data": {
+          "host": "Host"
+        },
+        "data_description": {
+          "host": "IP address or host name of the TV."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Allow access again",
+        "description": "The TV refused access. Turn it on, submit this form and confirm the access request on the TV within 30 seconds."
+      }
+    },
+    "error": {
+      "cannot_connect": "The TV cannot be reached.",
+      "not_confirmed": "Access was not confirmed on the TV.",
+      "not_supported": "This TV does not report its inputs.",
+      "tv_off": "The TV is off."
+    },
+    "abort": {
+      "already_configured": "The TV is already configured.",
+      "reauth_successful": "Access was renewed.",
+      "wrong_device": "A different TV answered at this address."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "input": {
+        "name": "Input",
+        "state_attributes": {
+          "title": {
+            "name": "Input name"
+          }
+        }
+      }
+    },
+    "button": {
+      "switch_to_tv": {
+        "name": "Switch to TV"
+      },
+      "switch_to_hdmi": {
+        "name": "Switch to HDMI"
+      }
+    }
+  },
+  "exceptions": {
+    "switch_failed": {
+      "message": "Switching failed: {error}"
+    },
+    "tv_off": {
+      "message": "The TV is off."
+    }
+  }
+}
