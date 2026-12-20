@@ -14,8 +14,12 @@ integration and my TV, a Samsung QE85QN85D:
 
 ## What it does
 
-**Media player** with the power state, turning on and off and the sources `TV` and `HDMI`
-(with port numbers if the TV has more HDMI devices).
+**Media player** with the power state, turning on and off, the volume and these sources:
+
+- `TV` and `HDMI` (with port numbers if the TV has more HDMI devices)
+- apps; the selected source stays `TV` while an app is open, the TV does not reliably tell which one it is
+
+**Remote** that sends keys, for example `KEY_HOME`, with `remote.send_command`.
 
 **Sensor** with the input that is really on screen:
 
@@ -37,10 +41,18 @@ The TV is controlled by the key `KEY_POWER`. It is a toggle, so it is sent only 
 opposite state. If the TV does not turn on, a Wake-on-LAN packet follows. Turning on needs the setting
 *Power On with Mobile* on the TV.
 
+### Options
+
+- **Apps:** well-known apps are found on the TV. Others can be added as `Name=identifier`, for example
+  `TizenTube=xvvl3S1bvH.TizenBrewStandalone`, which opens TizenBrew.
+- **Volume on another device:** when a receiver or a soundbar plays the sound, the volume of the TV itself
+  has no effect. Choose the media player of that device and the volume is read and set there.
+
 ## How it works
 
 - `http://<tv>:8001/api/v2/` tells whether the TV is on
 - the `com.samsung.tv.mobilebff` WebSocket channel on port 8002 lists the inputs and the active one
+- DLNA on port 9197 reads and sets the volume
 
 Samsung does not document this channel, so a TV update can break it. The JSON-RPC "IP Remote"
 API (port 1516) is not used: it keeps reporting the last HDMI port while an app is on screen.

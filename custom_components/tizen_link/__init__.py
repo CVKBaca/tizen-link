@@ -7,7 +7,12 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import TizenLinkConfigEntry, TizenLinkCoordinator
 
-PLATFORMS = [Platform.BUTTON, Platform.MEDIA_PLAYER, Platform.SENSOR]
+PLATFORMS = [
+    Platform.BUTTON,
+    Platform.MEDIA_PLAYER,
+    Platform.REMOTE,
+    Platform.SENSOR,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TizenLinkConfigEntry) -> bool:
@@ -20,6 +25,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: TizenLinkConfigEntry) ->
         raise
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    options = dict(entry.options)
+
+    async def _async_updated(hass: HomeAssistant, entry: TizenLinkConfigEntry) -> None:
+        # Saving the token or the found apps also updates the entry.
+        if dict(entry.options) != options:
+            await hass.config_entries.async_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(_async_updated))
     return True
 
 

@@ -21,9 +21,18 @@ from .client import (
     TizenError,
     TvInfo,
     TvInput,
+    TvVolume,
     send_magic_packet,
 )
-from .const import CLIENT_NAME, DOMAIN, SCAN_INTERVAL
+from .const import (
+    CLIENT_NAME,
+    CONF_APPS,
+    CONF_VOLUME_ENTITY,
+    DOMAIN,
+    KNOWN_APPS,
+    SCAN_INTERVAL,
+    parse_app,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +40,8 @@ _LOGGER = logging.getLogger(__name__)
 OFF_AFTER_FAILURES = 2
 # The last known input is kept this many times before it becomes unknown.
 KEEP_INPUTS = 2
+# A TV that does not offer its volume is asked again after this many updates.
+VOLUME_RETRY = 12
 
 POWER_TIMEOUT = 12.0
 POWER_POLL = 1.0
@@ -44,6 +55,7 @@ class TizenLinkData:
 
     power_on: bool
     inputs: tuple[TvInput, ...] | None = ()
+    volume: TvVolume | None = None
 
 
 class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
@@ -71,6 +83,8 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
         self._last_hdmi: str | None = None
         self._info_failures = 0
         self._input_failures = 0
+        self._apps_checked = False
+        self._volume_skip = 0
         self._power_lock = asyncio.Lock()
 
     @property
@@ -83,12 +97,46 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
             return known[0]
         return self._last_hdmi if self._last_hdmi in known else None
 
+    @property
+    def apps(self) -> dict[str, str]:
+        """Return identifiers of apps by name: the chosen ones, or those found."""
+        entry = self.config_entry
+        values = entry.options.get(CONF_APPS)
+        if values is None:
+            values = entry.data.get(CONF_APPS, [])
+        return dict(app for value in values if (app := parse_app(value)))
+
+    async def _async_find_apps(self) -> None:
+        """Look for known apps once after the start."""
+        if self._apps_checked:
+            return
+        try:
+            found = [i for i in KNOWN_APPS if await self.client.async_has_app(i)]
+        except TizenError as err:
+            _LOGGER.debug("Apps were not read: %s", err)
+            return
+        self._apps_checked = True
+        self._save(CONF_APPS, found)
+
+    async def _async_read_volume(self) -> TvVolume | None:
+        if self.config_entry.options.get(CONF_VOLUME_ENTITY):
+            return None
+        if self._volume_skip:
+            self._volume_skip -= 1
+            return None
+        try:
+            return await self.client.async_get_volume()
+        except TizenError as err:
+            _LOGGER.debug("The volume was not read: %s", err)
+            self._volume_skip = VOLUME_RETRY
+            return None
+
     @callback
     def _save_token(self, token: str) -> None:
         self._save(CONF_TOKEN, token)
 
     @callback
-    def _save(self, key: str, value: str) -> None:
+    def _save(self, key: str, value: str | list[str]) -> None:
         if self.config_entry.data.get(key) != value:
             self.hass.config_entries.async_update_entry(
                 self.config_entry, data={**self.config_entry.data, key: value}
@@ -179,8 +227,12 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
                 return self.data
             return TizenLinkData(power_on=True, inputs=None)
 
+        await self._async_find_apps()
+
         self._input_failures = 0
         for item in inputs:
             if item.active and item.port.startswith("HDMI"):
                 self._last_hdmi = item.source_id
-        return TizenLinkData(power_on=True, inputs=inputs)
+        return TizenLinkData(
+            power_on=True, inputs=inputs, volume=await self._async_read_volume()
+        )

@@ -20,10 +20,13 @@ import socket
 import ssl
 import time
 from typing import Any
+from urllib.parse import quote
 import uuid
+from xml.etree import ElementTree as ET
 
 import aiohttp
 
+DLNA_PORT = 9197
 REST_PORT = 8001
 WS_PORT = 8002
 
@@ -36,9 +39,14 @@ SOURCE_PREFIX = "s/source.layer."
 IGNORED_LAYERS = {"dlna"}
 
 REQUEST_TIMEOUT = 6.0
+# The volume is not essential, it must not delay the rest.
+VOLUME_TIMEOUT = 2.0
 # The TV answers only after the user confirms the pairing prompt.
 PAIRING_TIMEOUT = 35.0
 MAC_PATTERN = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
+RENDERING_CONTROL = "urn:schemas-upnp-org:service:RenderingControl:1"
+SOAP = "http://schemas.xmlsoap.org/soap/envelope/"
 
 # Some models never send `ms.channel.ready`.
 READY_GRACE = 1.5
@@ -79,6 +87,14 @@ class TvInput:
     port: str
     title: str
     active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TvVolume:
+    """Volume of the TV, 0 to 100."""
+
+    level: int
+    muted: bool
 
 
 def parse_info(payload: Any) -> TvInfo:
@@ -128,6 +144,20 @@ def parse_inputs(payload: Any) -> tuple[TvInput, ...]:
     return tuple(inputs)
 
 
+def find_volume_path(description: bytes) -> str:
+    """Find the control address of the volume in the DLNA description."""
+    try:
+        for service in ET.fromstring(description).iterfind(".//{*}service"):
+            if service.findtext("{*}serviceType") == RENDERING_CONTROL:
+                path = (service.findtext("{*}controlURL") or "").strip()
+                # Only a path on the TV itself is accepted.
+                if path.startswith("/") and not path.startswith("//"):
+                    return path
+    except ET.ParseError:
+        pass
+    raise TizenCommandError("The TV does not offer its volume")
+
+
 def send_magic_packet(mac: str) -> None:
     """Broadcast a Wake-on-LAN packet."""
     packet = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
@@ -156,6 +186,7 @@ class TizenClient:
         client_name: str,
         token: str | None = None,
         on_token: Callable[[str], None] | None = None,
+        dlna_port: int = DLNA_PORT,
         rest_port: int = REST_PORT,
         ws_port: int = WS_PORT,
         use_tls: bool = True,
@@ -166,6 +197,8 @@ class TizenClient:
         self._token = token
         self._on_token = on_token
         self._rest_url = f"http://{host}:{rest_port}/api/v2/"
+        self._dlna_url = f"http://{host}:{dlna_port}"
+        self._volume_path: str | None = None
         scheme = "wss" if use_tls else "ws"
         self._ws_url = f"{scheme}://{host}:{ws_port}/api/v2/channels/"
         self._ssl: ssl.SSLContext | bool = _ssl_context() if use_tls else True
@@ -199,21 +232,109 @@ class TizenClient:
         """Switch the TV to an input."""
         await self._async_command("launch.extsource", {"requestId": source_id})
 
+    async def async_has_app(self, app_id: str) -> bool:
+        """Tell whether an app is installed; it does not need pairing."""
+        return await self._async_app("GET", app_id) == 200
+
+    async def async_launch_app(self, app_id: str) -> None:
+        """Open an app."""
+        status = await self._async_app("POST", app_id)
+        if status != 200:
+            raise TizenCommandError(f"The app was not opened (status {status})")
+
+    async def _async_app(self, method: str, app_id: str) -> int:
+        try:
+            async with self._session.request(
+                method,
+                f"{self._rest_url}applications/{quote(app_id, safe='')}",
+                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
+            ) as response:
+                return response.status
+        except (aiohttp.ClientError, OSError, TimeoutError):
+            raise TizenConnectionError(f"{self._host} is not reachable") from None
+
+    async def async_get_volume(self) -> TvVolume:
+        """Read the volume of the TV itself."""
+        level = await self._async_volume("GetVolume", "CurrentVolume")
+        muted = await self._async_volume("GetMute", "CurrentMute")
+        try:
+            return TvVolume(int(level), muted.strip().lower() in ("1", "true"))
+        except ValueError:
+            raise TizenCommandError("Unexpected volume") from None
+
+    async def async_set_volume(self, level: int) -> None:
+        """Set the volume, 0 to 100."""
+        await self._async_volume("SetVolume", DesiredVolume=str(level))
+
+    async def async_set_mute(self, muted: bool) -> None:
+        """Mute or unmute the TV."""
+        await self._async_volume("SetMute", DesiredMute=str(int(muted)))
+
+    async def _async_volume(
+        self, action: str, result: str | None = None, **arguments: str
+    ) -> str:
+        """Call the DLNA volume service and return one value of the reply."""
+        timeout = aiohttp.ClientTimeout(total=VOLUME_TIMEOUT)
+        envelope = ET.Element(f"{{{SOAP}}}Envelope")
+        body = ET.SubElement(envelope, f"{{{SOAP}}}Body")
+        call = ET.SubElement(body, f"{{{RENDERING_CONTROL}}}{action}")
+        for name, value in (
+            {"InstanceID": "0", "Channel": "Master"} | arguments
+        ).items():
+            ET.SubElement(call, name).text = value
+        try:
+            if self._volume_path is None:
+                async with self._session.request(
+                    "GET", f"{self._dlna_url}/dmr", timeout=timeout
+                ) as response:
+                    response.raise_for_status()
+                    self._volume_path = find_volume_path(await response.read())
+            async with self._session.request(
+                "POST",
+                self._dlna_url + self._volume_path,
+                data=ET.tostring(envelope),
+                headers={
+                    "Content-Type": 'text/xml; charset="utf-8"',
+                    "SOAPAction": f'"{RENDERING_CONTROL}#{action}"',
+                },
+                timeout=timeout,
+            ) as response:
+                if response.status != 200:
+                    raise TizenCommandError(
+                        f"{self._host} refused {action} (status {response.status})"
+                    )
+                reply = await response.read()
+        except (aiohttp.ClientError, OSError, TimeoutError):
+            raise TizenConnectionError(f"{self._host} did not answer {action}") from None
+        if result is None:
+            return ""
+        try:
+            return ET.fromstring(reply).findtext(f".//{result}") or ""
+        except ET.ParseError:
+            raise TizenCommandError("Unexpected volume") from None
+
     async def async_send_key(self, key: str) -> None:
         """Press a key of the remote control."""
+        await self.async_send_keys([key])
+
+    async def async_send_keys(self, keys: list[str], delay: float = 0.5) -> None:
+        """Press keys one after another."""
         ws = await self._async_open(CHANNEL_REMOTE)
         try:
-            await ws.send_json(
-                {
-                    "method": "ms.remote.control",
-                    "params": {
-                        "Cmd": "Click",
-                        "DataOfCmd": key,
-                        "Option": "false",
-                        "TypeOfRemote": "SendRemoteKey",
-                    },
-                }
-            )
+            for index, key in enumerate(keys):
+                if index:
+                    await asyncio.sleep(delay)
+                await ws.send_json(
+                    {
+                        "method": "ms.remote.control",
+                        "params": {
+                            "Cmd": "Click",
+                            "DataOfCmd": key,
+                            "Option": "false",
+                            "TypeOfRemote": "SendRemoteKey",
+                        },
+                    }
+                )
             # The TV does not confirm keys and may drop them if the channel closes at once.
             await asyncio.sleep(0.5)
         except (aiohttp.ClientError, OSError):

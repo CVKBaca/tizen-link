@@ -8,9 +8,24 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.components.media_player import DOMAIN as MEDIA_PLAYER_DOMAIN
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_HOST, CONF_TOKEN
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .client import (
     TizenAuthError,
@@ -19,7 +34,14 @@ from .client import (
     TizenConnectionError,
     TvInfo,
 )
-from .const import CLIENT_NAME, DOMAIN
+from .const import (
+    CLIENT_NAME,
+    CONF_APPS,
+    CONF_VOLUME_ENTITY,
+    DOMAIN,
+    KNOWN_APPS,
+    parse_app,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,6 +50,12 @@ class TizenLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the options flow."""
+        return TizenLinkOptionsFlow()
 
     async def _async_pair(
         self, host: str
@@ -95,3 +123,45 @@ class TizenLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     entry, data_updates={CONF_TOKEN: token}
                 )
         return self.async_show_form(step_id="reauth_confirm", errors=errors)
+
+
+class TizenLinkOptionsFlow(OptionsFlow):
+    """Choose the apps and the device with the volume."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the options."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if all(parse_app(value) for value in user_input.get(CONF_APPS, [])):
+                return self.async_create_entry(data=user_input)
+            errors[CONF_APPS] = "invalid_app"
+        entry = self.config_entry
+        current = user_input or {
+            CONF_APPS: entry.data.get(CONF_APPS, []),
+            **entry.options,
+        }
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_APPS, default=[]): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=app_id, label=name)
+                            for app_id, name in KNOWN_APPS.items()
+                        ],
+                        multiple=True,
+                        custom_value=True,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_VOLUME_ENTITY): EntitySelector(
+                    EntitySelectorConfig(domain=MEDIA_PLAYER_DOMAIN)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(schema, current),
+            errors=errors,
+        )

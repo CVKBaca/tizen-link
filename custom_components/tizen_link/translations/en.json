@@ -28,6 +28,24 @@
       "wrong_device": "A different TV answered at this address."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "data": {
+          "apps": "Apps",
+          "volume_entity": "Volume on another device"
+        },
+        "data_description": {
+          "apps": "Shown among the sources. To add another app, type Name=identifier, for example TizenTube=xvvl3S1bvH.TizenBrewStandalone.",
+          "volume_entity": "Choose the receiver or soundbar that plays the sound of the TV. The volume of the TV is then taken from it and controlled on it."
+        }
+      }
+    },
+    "error": {
+      "invalid_app": "Write the app as Name=identifier."
+    }
+  },
   "entity": {
     "sensor": {
       "input": {
@@ -57,6 +75,9 @@
     },
     "unknown_source": {
       "message": "The TV has no input {source}."
+    },
+    "unknown_key": {
+      "message": "Invalid key {key}, use for example KEY_HOME."
     }
   }
 }

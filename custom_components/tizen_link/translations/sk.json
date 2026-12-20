@@ -28,6 +28,24 @@
       "wrong_device": "Na tejto adrese odpovedal iný televízor."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Možnosti",
+        "data": {
+          "apps": "Aplikácie",
+          "volume_entity": "Hlasitosť na inom zariadení"
+        },
+        "data_description": {
+          "apps": "Zobrazia sa medzi zdrojmi. Ďalšiu aplikáciu pridáte v tvare Názov=identifikátor, napríklad TizenTube=xvvl3S1bvH.TizenBrewStandalone.",
+          "volume_entity": "Vyberte receiver alebo soundbar, ktorý prehráva zvuk televízora. Hlasitosť sa potom číta z neho a ovláda na ňom."
+        }
+      }
+    },
+    "error": {
+      "invalid_app": "Aplikáciu zapíšte v tvare Názov=identifikátor."
+    }
+  },
   "entity": {
     "sensor": {
       "input": {
@@ -57,6 +75,9 @@
     },
     "unknown_source": {
       "message": "Televízor nemá vstup {source}."
+    },
+    "unknown_key": {
+      "message": "Neplatný kláves {key}, použite napríklad KEY_HOME."
     }
   }
 }

@@ -59,15 +59,17 @@ class TizenLinkEntity(CoordinatorEntity[TizenLinkCoordinator]):
                 translation_placeholders={"error": str(err)},
             ) from err
 
-    async def _async_switch(self, command: Coroutine[Any, Any, None]) -> None:
-        """Switch the input and read the new state."""
+    async def _async_switch(
+        self, command: Coroutine[Any, Any, None], delay: float | None = None
+    ) -> None:
+        """Run a command that needs the TV on and read the new state."""
         if not self.coordinator.data.power_on:
             command.close()
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="tv_off"
             )
         await self._async_run(command)
-        await asyncio.sleep(SWITCH_DELAY)
+        await asyncio.sleep(SWITCH_DELAY if delay is None else delay)
         await self.coordinator.async_request_refresh()
 
     async def _async_to_tv(self) -> None:

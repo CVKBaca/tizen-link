@@ -85,7 +85,12 @@ def load():
         CONF_HOST="host",
         CONF_MAC="mac",
         CONF_TOKEN="token",
-        Platform=types.SimpleNamespace(BUTTON="b", MEDIA_PLAYER="m", SENSOR="s"),
+        ATTR_ENTITY_ID="entity_id",
+        SERVICE_VOLUME_DOWN="volume_down",
+        SERVICE_VOLUME_MUTE="volume_mute",
+        SERVICE_VOLUME_SET="volume_set",
+        SERVICE_VOLUME_UP="volume_up",
+        Platform=types.SimpleNamespace(BUTTON="b", MEDIA_PLAYER="m", REMOTE="r", SENSOR="s"),
     )
     _module("homeassistant.core", HomeAssistant=object, callback=lambda func: func)
     _module(
@@ -100,14 +105,30 @@ def load():
         MediaPlayerDeviceClass=types.SimpleNamespace(TV="tv"),
         MediaPlayerEntity=type("Player", (), {}),
         MediaPlayerEntityFeature=types.SimpleNamespace(
-            TURN_ON=1, TURN_OFF=2, SELECT_SOURCE=4
+            TURN_ON=1,
+            TURN_OFF=2,
+            SELECT_SOURCE=4,
+            VOLUME_SET=8,
+            VOLUME_STEP=16,
+            VOLUME_MUTE=32,
         ),
+        ATTR_MEDIA_VOLUME_LEVEL="volume_level",
+        ATTR_MEDIA_VOLUME_MUTED="is_volume_muted",
+        DOMAIN="media_player",
         MediaPlayerState=types.SimpleNamespace(ON="on", OFF="off"),
+    )
+    _module(
+        "homeassistant.components.remote",
+        ATTR_DELAY_SECS="delay_secs",
+        ATTR_NUM_REPEATS="num_repeats",
+        DEFAULT_DELAY_SECS=0.4,
+        RemoteEntity=type("Remote", (), {}),
     )
     _module("homeassistant.components.sensor", SensorEntity=type("Sensor", (), {}))
     helpers = "homeassistant.helpers."
     _module(helpers + "aiohttp_client", async_get_clientsession=lambda hass: None)
     _module(helpers + "device_registry", DeviceInfo=dict)
+    _module(helpers + "event", async_track_state_change_event=None)
     _module(helpers + "entity_platform", AddConfigEntryEntitiesCallback=object)
     _module(
         helpers + "update_coordinator",
@@ -120,5 +141,5 @@ def load():
     _module("tizen_link").__path__ = [str(path)]
     return tuple(
         importlib.import_module(f"tizen_link.{name}")
-        for name in ("client", "coordinator", "entity", "button", "media_player", "sensor")
+        for name in ("client", "coordinator", "entity", "button", "media_player", "sensor", "remote", "const")
     )
