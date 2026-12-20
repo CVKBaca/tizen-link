@@ -4,6 +4,14 @@ Local Home Assistant integration for Samsung Tizen TVs. No cloud, no app on the 
 
 **Status:** early development, expect changes.
 
+## Why
+
+I wrote this integration, with the help of Claude, to solve problems I had with the original `samsungtv`
+integration and my TV, a Samsung QE85QN85D:
+
+- it does not report which input is active, so Home Assistant could not tell a TV app from HDMI
+- it could not turn the TV on by itself, an automation had to send `KEY_POWER`
+
 ## What it does
 
 **Media player** with the power state, turning on and off and the sources `TV` and `HDMI`
@@ -41,9 +49,14 @@ API (port 1516) is not used: it keeps reporting the last HDMI port while an app 
 
 | Model | Year | Reading the input | Switching | Turning on and off |
 |---|---|---|---|---|
-| QN85D | 2024 | works | works | not tested yet |
+| QE85QN85D | 2024 | works | works | works |
 
 The channel should exist on TVs from 2022 and newer. Reports about other models are welcome.
+
+### Use together with `samsungtv`
+
+On my TV the two integrations seem to invalidate each other's permission, so the TV may ask for access
+again. Disable one of them if that happens.
 
 This project is not affiliated with Samsung.
 
