@@ -21,6 +21,8 @@ KNOWN_APPS = {
     "3201910019365": "Prime Video",
     "3201606009684": "Spotify",
     "xvvl3S1bvH.TizenBrewStandalone": "TizenBrew",
+    # Jellyfin from the Samsung store, then the version installed from GitHub.
+    "3202007021208": "Jellyfin",
     "AprZAARz4r.Jellyfin": "Jellyfin",
 }
 

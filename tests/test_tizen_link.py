@@ -383,6 +383,7 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
 
     def test_parse_app(self):
         self.assertEqual(const.parse_app("3201907018807"), ("Netflix", "3201907018807"))
+        self.assertEqual(const.parse_app("3202007021208"), ("Jellyfin", "3202007021208"))
         self.assertEqual(const.parse_app(" A B = x.y "), ("A B", "x.y"))
         for value in ("unknown", "=x", "A=", ""):
             self.assertIsNone(const.parse_app(value))
