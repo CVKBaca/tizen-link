@@ -49,11 +49,14 @@
     }
   },
   "exceptions": {
-    "switch_failed": {
-      "message": "Prepnutie zlyhalo: {error}"
+    "command_failed": {
+      "message": "Príkaz zlyhal: {error}"
     },
     "tv_off": {
       "message": "Televízor je vypnutý."
+    },
+    "unknown_source": {
+      "message": "Televízor nemá vstup {source}."
     }
   }
 }

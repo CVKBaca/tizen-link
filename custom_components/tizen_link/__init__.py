@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import TizenLinkConfigEntry, TizenLinkCoordinator
 
-PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
+PLATFORMS = [Platform.BUTTON, Platform.MEDIA_PLAYER, Platform.SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TizenLinkConfigEntry) -> bool:

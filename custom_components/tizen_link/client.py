@@ -13,7 +13,10 @@ import asyncio
 import base64
 from collections.abc import Callable
 from dataclasses import dataclass
+from html import unescape
 import json
+import re
+import socket
 import ssl
 import time
 from typing import Any
@@ -35,6 +38,8 @@ IGNORED_LAYERS = {"dlna"}
 REQUEST_TIMEOUT = 6.0
 # The TV answers only after the user confirms the pairing prompt.
 PAIRING_TIMEOUT = 35.0
+MAC_PATTERN = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
 # Some models never send `ms.channel.ready`.
 READY_GRACE = 1.5
 
@@ -63,6 +68,7 @@ class TvInfo:
     name: str
     model: str
     power_on: bool
+    mac: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,12 +89,15 @@ def parse_info(payload: Any) -> TvInfo:
     device_id = device.get("duid") or device.get("id")
     if not device_id:
         raise TizenCommandError("Device information without an identifier")
+    mac = str(device.get("wifiMac") or "").lower()
     return TvInfo(
         device_id=str(device_id).removeprefix("uuid:"),
-        name=str(device.get("name") or "Samsung TV"),
+        # The TV sends the name with HTML entities.
+        name=unescape(str(device.get("name") or "Samsung TV")),
         model=str(device.get("modelName") or ""),
         # Older models do not report PowerState and answer only when they are on.
         power_on=device.get("PowerState", "on") == "on",
+        mac=mac if MAC_PATTERN.fullmatch(mac) else None,
     )
 
 
@@ -117,6 +126,14 @@ def parse_inputs(payload: Any) -> tuple[TvInput, ...]:
             )
         )
     return tuple(inputs)
+
+
+def send_magic_packet(mac: str) -> None:
+    """Broadcast a Wake-on-LAN packet."""
+    packet = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.sendto(packet, ("255.255.255.255", 9))
 
 
 def _ssl_context() -> ssl.SSLContext:

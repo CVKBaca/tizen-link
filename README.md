@@ -6,19 +6,28 @@ Local Home Assistant integration for Samsung Tizen TVs. No cloud, no app on the 
 
 ## What it does
 
-A sensor with the input that is really on screen:
+**Media player** with the power state, turning on and off and the sources `TV` and `HDMI`
+(with port numbers if the TV has more HDMI devices).
+
+**Sensor** with the input that is really on screen:
 
 | State | Meaning |
 |---|---|
 | `HDMI3` | the TV shows this port; the attribute `title` holds its name on the TV |
 | `TV` | the TV shows its own content: an app, the home screen or the tuner |
-| `unknown` | the TV is off |
+| `unknown` | the TV is off or does not report its inputs |
 
-Two buttons help when HDMI-CEC does not switch by itself:
+**Buttons** that help when HDMI-CEC does not switch by itself:
 
 - **Switch to HDMI** switches directly to the HDMI input (the only one, or the last one used).
   If the TV refuses, it presses `KEY_HDMI`.
-- **Switch to TV** presses `KEY_TV`.
+- **Switch to TV** opens the home screen (`KEY_HOME`).
+
+### Turning on and off
+
+The TV is controlled by the key `KEY_POWER`. It is a toggle, so it is sent only when the TV reports the
+opposite state. If the TV does not turn on, a Wake-on-LAN packet follows. Turning on needs the setting
+*Power On with Mobile* on the TV.
 
 ## How it works
 
@@ -30,9 +39,9 @@ API (port 1516) is not used: it keeps reporting the last HDMI port while an app 
 
 ## Tested TVs
 
-| Model | Year | Reading the input | Switching |
-|---|---|---|---|
-| QN85D | 2024 | works | not tested yet |
+| Model | Year | Reading the input | Switching | Turning on and off |
+|---|---|---|---|---|
+| QN85D | 2024 | works | works | not tested yet |
 
 The channel should exist on TVs from 2022 and newer. Reports about other models are welcome.
 

@@ -6,17 +6,19 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 import stubs
 
-client, coordinator, button, sensor = stubs.load()
+client, coordinator, entity, button, media_player, sensor = stubs.load()
 client.REQUEST_TIMEOUT = 0.3
 client.PAIRING_TIMEOUT = 0.3
 client.READY_GRACE = 0.1
-button.SWITCH_DELAY = 0
+entity.SWITCH_DELAY = 0
+coordinator.POWER_TIMEOUT = 0.05
+coordinator.POWER_POLL = 0.01
 
 HDMI3 = "s/source.layer.hdmi@HDMI3"
 
@@ -70,7 +72,12 @@ class FakeResponse:
         pass
 
     async def json(self, content_type):
-        device = {"duid": "uuid:abc", "name": "TV", "PowerState": self.tv.power}
+        device = {
+            "duid": "uuid:abc",
+            "name": "85&quot; TV",
+            "wifiMac": "AA:BB:CC:DD:EE:FF",
+            "PowerState": self.tv.power,
+        }
         return {"device": device}
 
 
@@ -191,6 +198,7 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
     async def test_power(self):
         info = await self.client.async_get_info()
         self.assertEqual((info.device_id, info.power_on), ("abc", True))
+        self.assertEqual((info.name, info.mac), ('85" TV', "aa:bb:cc:dd:ee:ff"))
         self.tv.power = "standby"
         self.assertFalse((await self.client.async_get_info()).power_on)
         self.tv.reachable = False
@@ -211,9 +219,12 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
         entry = types.SimpleNamespace(
             data={"host": "host"}, unique_id="abc", entry_id="entry", title="TV"
         )
-        self.coordinator = coordinator.TizenLinkCoordinator(None, entry)
+        self.hass = MagicMock()
+        self.hass.async_add_executor_job = AsyncMock()
+        self.coordinator = coordinator.TizenLinkCoordinator(self.hass, entry)
         self.client = self.coordinator.client = AsyncMock()
         self.sensor = sensor.TizenInputSensor(self.coordinator, "input")
+        self.player = media_player.TizenMediaPlayer(self.coordinator, "tv")
         self.to_tv = button.SwitchToTvButton(self.coordinator, "switch_to_tv")
         self.to_hdmi = button.SwitchToHdmiButton(self.coordinator, "switch_to_hdmi")
 
@@ -238,7 +249,7 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
         self.client.async_select_input.assert_awaited_once_with(HDMI3)
         self.client.async_send_key.assert_not_awaited()
         await self.to_tv.async_press()
-        self.client.async_send_key.assert_awaited_once_with("KEY_TV")
+        self.client.async_send_key.assert_awaited_once_with("KEY_HOME")
 
     async def test_hdmi_fallback(self):
         await self.update(tv_input("HDMI3"))
@@ -251,7 +262,7 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
         self.client.async_select_input.side_effect = client.TizenConnectionError
         with self.assertRaises(stubs.HomeAssistantError) as caught:
             await self.to_hdmi.async_press()
-        self.assertEqual(caught.exception.translation_key, "switch_failed")
+        self.assertEqual(caught.exception.translation_key, "command_failed")
         await self.update(power_on=False)
         with self.assertRaises(stubs.HomeAssistantError) as caught:
             await self.to_tv.async_press()
@@ -269,6 +280,87 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
         self.client.async_get_inputs.side_effect = client.TizenAuthError
         with self.assertRaises(stubs.ConfigEntryAuthFailed):
             await self.coordinator.async_request_refresh()
+
+    async def test_player_state(self):
+        await self.update(tv_input("TV"), tv_input("HDMI3", True))
+        self.assertEqual((self.player.state, self.player.source), ("on", "HDMI"))
+        self.assertEqual(self.player.source_list, ["TV", "HDMI"])
+        await self.player.async_select_source("HDMI")
+        self.client.async_select_input.assert_awaited_once_with(HDMI3)
+        await self.update(tv_input("HDMI1", True), tv_input("HDMI3"))
+        self.assertEqual(self.player.source_list, ["TV", "HDMI1", "HDMI3"])
+        self.assertEqual(self.player.source, "HDMI1")
+        with self.assertRaises(stubs.HomeAssistantError):
+            await self.player.async_select_source("HDMI4")
+        await self.update(power_on=False)
+        self.assertEqual((self.player.state, self.player.source), ("off", None))
+
+    def power_state(self, *states):
+        """Queue power states, the last one repeats; None means no answer."""
+        queue = list(states)
+
+        async def get_info():
+            state = queue.pop(0) if len(queue) > 1 else queue[0]
+            if state is None:
+                raise client.TizenConnectionError
+            return client.TvInfo("abc", "TV", "", state)
+
+        self.client.async_get_info.side_effect = get_info
+
+    async def test_power_is_toggled_once(self):
+        await self.update(power_on=False)
+        self.power_state(False, False, True)
+        await self.player.async_turn_on()
+        self.client.async_send_key.assert_awaited_once_with("KEY_POWER")
+        self.assertEqual(self.player.state, "on")
+        # Already on, the toggle would turn it off.
+        await self.player.async_turn_on()
+        self.client.async_send_key.assert_awaited_once()
+        self.power_state(True, False)
+        await self.player.async_turn_off()
+        self.assertEqual(self.client.async_send_key.await_count, 2)
+        self.assertEqual(self.player.state, "off")
+
+    async def test_wake_on_lan(self):
+        await self.update(power_on=False)
+        self.coordinator.config_entry.data["mac"] = "aa:bb:cc:dd:ee:ff"
+        self.power_state(None, None, True)
+        self.client.async_send_key.side_effect = client.TizenConnectionError
+        await self.player.async_turn_on()
+        self.hass.async_add_executor_job.assert_awaited_once_with(
+            coordinator.send_magic_packet, "aa:bb:cc:dd:ee:ff"
+        )
+
+    async def test_power_failure(self):
+        await self.update(tv_input("TV"))
+        self.power_state(True)
+        with self.assertRaises(stubs.HomeAssistantError) as caught:
+            await self.player.async_turn_off()
+        self.assertEqual(caught.exception.translation_key, "command_failed")
+        self.client.async_send_key.assert_awaited_once()
+        self.hass.async_add_executor_job.assert_not_awaited()
+
+    async def test_short_outage_is_not_off(self):
+        await self.update(tv_input("HDMI3", True))
+        self.power_state(None)
+        await self.coordinator.async_request_refresh()
+        self.assertEqual(self.player.state, "on")
+        await self.coordinator.async_request_refresh()
+        self.assertEqual(self.player.state, "off")
+
+    async def test_unreadable_inputs_keep_power(self):
+        await self.update(tv_input("HDMI3", True))
+        self.client.async_get_inputs.side_effect = client.TizenConnectionError
+        for expected in ("HDMI3", "HDMI3", None, None):
+            await self.coordinator.async_request_refresh()
+            self.assertEqual(self.player.state, "on")
+            self.assertEqual(self.sensor.native_value, expected)
+
+    def test_magic_packet(self):
+        with patch.object(client.socket, "socket") as factory:
+            client.send_magic_packet("aa:bb:cc:dd:ee:ff")
+        packet = factory.return_value.__enter__.return_value.sendto.call_args[0][0]
+        self.assertEqual(len(packet), 102)
 
 
 if __name__ == "__main__":

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import logging
+import time
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_TOKEN
+from homeassistant.const import CONF_HOST, CONF_MAC, CONF_TOKEN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -17,21 +19,31 @@ from .client import (
     TizenClient,
     TizenConnectionError,
     TizenError,
+    TvInfo,
     TvInput,
+    send_magic_packet,
 )
 from .const import CLIENT_NAME, DOMAIN, SCAN_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
+
+# One lost reply must not look like the TV was turned off.
+OFF_AFTER_FAILURES = 2
+# The last known input is kept this many times before it becomes unknown.
+KEEP_INPUTS = 2
+
+POWER_TIMEOUT = 12.0
+POWER_POLL = 1.0
 
 type TizenLinkConfigEntry = ConfigEntry[TizenLinkCoordinator]
 
 
 @dataclass(frozen=True, slots=True)
 class TizenLinkData:
-    """State of the TV."""
+    """State of the TV; inputs are None when they could not be read."""
 
     power_on: bool
-    inputs: tuple[TvInput, ...] = ()
+    inputs: tuple[TvInput, ...] | None = ()
 
 
 class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
@@ -57,31 +69,98 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
             on_token=self._save_token,
         )
         self._last_hdmi: str | None = None
+        self._info_failures = 0
+        self._input_failures = 0
+        self._power_lock = asyncio.Lock()
 
     @property
     def hdmi_source_id(self) -> str | None:
         """Return the HDMI input to switch to: the only one, or the last one used."""
-        known = [i.source_id for i in self.data.inputs if i.port.startswith("HDMI")]
+        known = [
+            i.source_id for i in self.data.inputs or () if i.port.startswith("HDMI")
+        ]
         if len(known) == 1:
             return known[0]
         return self._last_hdmi if self._last_hdmi in known else None
 
     @callback
     def _save_token(self, token: str) -> None:
-        self.hass.config_entries.async_update_entry(
-            self.config_entry, data={**self.config_entry.data, CONF_TOKEN: token}
-        )
+        self._save(CONF_TOKEN, token)
+
+    @callback
+    def _save(self, key: str, value: str) -> None:
+        if self.config_entry.data.get(key) != value:
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data={**self.config_entry.data, key: value}
+            )
+
+    async def _async_is_on(self) -> bool:
+        """Read the power state; a TV in deep sleep does not answer."""
+        try:
+            return (await self.client.async_get_info()).power_on
+        except TizenConnectionError:
+            return False
+
+    async def _async_wait_for_power(self, power_on: bool) -> bool:
+        deadline = time.monotonic() + POWER_TIMEOUT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(POWER_POLL)
+            if await self._async_is_on() is power_on:
+                return True
+        return False
+
+    async def async_set_power(self, power_on: bool) -> None:
+        """Turn the TV on or off.
+
+        KEY_POWER is a toggle, so it is sent at most once and only when the TV
+        reports the opposite state.
+        """
+        async with self._power_lock:
+            if await self._async_is_on() is not power_on:
+                await self._async_toggle_power(power_on)
+        await self.async_request_refresh()
+
+    async def _async_toggle_power(self, power_on: bool) -> None:
+        mac = self.config_entry.data.get(CONF_MAC)
+        try:
+            await self.client.async_send_key("KEY_POWER")
+        except TizenConnectionError:
+            # In deep sleep only Wake-on-LAN can help.
+            if not power_on or not mac:
+                raise
+        else:
+            if await self._async_wait_for_power(power_on):
+                return
+        if power_on and mac:
+            try:
+                await self.hass.async_add_executor_job(send_magic_packet, mac)
+            except OSError as err:
+                raise TizenConnectionError(f"Wake-on-LAN failed: {err}") from err
+            if await self._async_wait_for_power(True):
+                return
+        raise TizenConnectionError("The TV did not change its power state")
 
     async def _async_update_data(self) -> TizenLinkData:
-        # A TV in standby either does not answer or reports that it is not on.
+        info: TvInfo | None = None
         try:
-            power_on = (await self.client.async_get_info()).power_on
+            info = await self.client.async_get_info()
         except TizenConnectionError:
-            power_on = False
+            self._info_failures += 1
+            if (
+                self.data
+                and self.data.power_on
+                and self._info_failures < OFF_AFTER_FAILURES
+            ):
+                return self.data
         except TizenError as err:
             raise UpdateFailed(str(err)) from err
+        else:
+            self._info_failures = 0
+            if info.mac:
+                self._save(CONF_MAC, info.mac)
 
-        if not power_on:
+        if info is None or not info.power_on:
+            self._input_failures = 0
             await self.client.async_close()
             return TizenLinkData(power_on=False)
 
@@ -91,7 +170,16 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
             # Stops polling, so the TV does not show the prompt again and again.
             raise ConfigEntryAuthFailed(str(err)) from err
         except TizenError as err:
-            raise UpdateFailed(str(err)) from err
+            # The power state is known, so the entities stay available. This is
+            # common while the TV is starting or turning off.
+            self._input_failures += 1
+            _LOGGER.debug("Inputs were not read: %s", err)
+            keep = self.data and self.data.power_on
+            if keep and self._input_failures <= KEEP_INPUTS:
+                return self.data
+            return TizenLinkData(power_on=True, inputs=None)
+
+        self._input_failures = 0
         for item in inputs:
             if item.active and item.port.startswith("HDMI"):
                 self._last_hdmi = item.source_id

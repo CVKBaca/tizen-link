@@ -49,11 +49,14 @@
     }
   },
   "exceptions": {
-    "switch_failed": {
-      "message": "Switching failed: {error}"
+    "command_failed": {
+      "message": "The command failed: {error}"
     },
     "tv_off": {
       "message": "The TV is off."
+    },
+    "unknown_source": {
+      "message": "The TV has no input {source}."
     }
   }
 }

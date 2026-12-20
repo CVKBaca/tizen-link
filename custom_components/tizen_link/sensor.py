@@ -8,8 +8,6 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .client import TvInput
-from .const import INPUT_TV
 from .coordinator import TizenLinkConfigEntry
 from .entity import TizenLinkEntity
 
@@ -31,17 +29,11 @@ class TizenInputSensor(TizenLinkEntity, SensorEntity):
     _attr_icon = "mdi:video-input-hdmi"
 
     @property
-    def _active(self) -> TvInput | None:
-        return next((i for i in self.coordinator.data.inputs if i.active), None)
-
-    @property
     def native_value(self) -> str | None:
-        """Return the port on screen, None while the TV is off."""
-        if not self.coordinator.data.power_on:
-            return None
-        return self._active.port if self._active else INPUT_TV
+        """Return the port on screen."""
+        return self._input
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the name of the input on the TV."""
-        return {"title": self._active.title if self._active else None}
+        return {"title": self._active_input.title if self._active_input else None}

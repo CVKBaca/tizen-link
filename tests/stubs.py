@@ -83,8 +83,9 @@ def load():
     _module(
         "homeassistant.const",
         CONF_HOST="host",
+        CONF_MAC="mac",
         CONF_TOKEN="token",
-        Platform=types.SimpleNamespace(BUTTON="button", SENSOR="sensor"),
+        Platform=types.SimpleNamespace(BUTTON="b", MEDIA_PLAYER="m", SENSOR="s"),
     )
     _module("homeassistant.core", HomeAssistant=object, callback=lambda func: func)
     _module(
@@ -94,6 +95,15 @@ def load():
     )
     _module("homeassistant.config_entries", ConfigEntry=Generic)
     _module("homeassistant.components.button", ButtonEntity=type("Button", (), {}))
+    _module(
+        "homeassistant.components.media_player",
+        MediaPlayerDeviceClass=types.SimpleNamespace(TV="tv"),
+        MediaPlayerEntity=type("Player", (), {}),
+        MediaPlayerEntityFeature=types.SimpleNamespace(
+            TURN_ON=1, TURN_OFF=2, SELECT_SOURCE=4
+        ),
+        MediaPlayerState=types.SimpleNamespace(ON="on", OFF="off"),
+    )
     _module("homeassistant.components.sensor", SensorEntity=type("Sensor", (), {}))
     helpers = "homeassistant.helpers."
     _module(helpers + "aiohttp_client", async_get_clientsession=lambda hass: None)
@@ -110,5 +120,5 @@ def load():
     _module("tizen_link").__path__ = [str(path)]
     return tuple(
         importlib.import_module(f"tizen_link.{name}")
-        for name in ("client", "coordinator", "button", "sensor")
+        for name in ("client", "coordinator", "entity", "button", "media_player", "sensor")
     )
