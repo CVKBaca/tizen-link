@@ -21,6 +21,9 @@ coordinator.POWER_TIMEOUT = 0.05
 coordinator.POWER_POLL = 0.01
 
 HDMI3 = "s/source.layer.hdmi@HDMI3"
+NETFLIX = "3201907018807"
+BROWSER = "3202010022079"
+BREW = const.TIZENBREW
 
 
 DMR = f"""<root xmlns="urn:schemas-upnp-org:device-1-0"><service>
@@ -43,6 +46,7 @@ class FakeTv:
         self.commands = []
         self.keys = []
         self.apps = {"111299001912"}
+        self.app_state = b'{"running": true, "visible": false}'
         self.launched = []
         self.volume = {"Volume": "33", "Mute": "0"}
         self.soap = []
@@ -55,7 +59,9 @@ class FakeTv:
             app = url.rsplit("/", 1)[1]
             if method == "POST":
                 self.launched.append(app)
-            return FakeResponse(self, 200 if app in self.apps else 404)
+            return FakeResponse(
+                self, 200 if app in self.apps else 404, self.app_state
+            )
         if url.endswith("/dmr"):
             return FakeResponse(self, body=DMR)
         assert url.endswith(":9197/control/volume")
@@ -214,6 +220,19 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tv.launched, ["111299001912", "a%2F..%2Fb"])
         self.assertEqual(self.tv.channels, [])
 
+    async def test_app_state(self):
+        app = await self.client.async_get_app("111299001912")
+        self.assertEqual(app, client.TvApp(running=True, visible=False))
+        self.assertIsNone(await self.client.async_get_app("missing"))
+        for self.tv.app_state in (b"", b"[]"):
+            await self.assert_error(
+                client.TizenCommandError, self.client.async_get_app("111299001912")
+            )
+        self.tv.reachable = False
+        await self.assert_error(
+            client.TizenConnectionError, self.client.async_get_app("111299001912")
+        )
+
     async def test_volume(self):
         self.assertEqual(
             await self.client.async_get_volume(), client.TvVolume(33, False)
@@ -292,7 +311,12 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
         self.hass.async_add_executor_job = AsyncMock()
         self.coordinator = coordinator.TizenLinkCoordinator(self.hass, entry)
         self.client = self.coordinator.client = AsyncMock()
-        self.client.async_has_app.side_effect = lambda app: app == "3201907018807"
+        self.client.async_has_app.side_effect = lambda app: app == NETFLIX
+        self.running = set()
+        self.visible = None
+        self.client.async_get_app.side_effect = lambda app: client.TvApp(
+            app in self.running, app == self.visible
+        )
         self.client.async_get_volume.return_value = client.TvVolume(33, False)
         self.sensor = sensor.TizenInputSensor(self.coordinator, "input")
         self.player = media_player.TizenMediaPlayer(self.coordinator, "tv")
@@ -372,7 +396,10 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
     async def test_apps(self):
         await self.update(tv_input("HDMI3", True))
         await self.update(tv_input("HDMI3", True))
-        self.assertEqual(self.client.async_has_app.await_count, len(const.KNOWN_APPS))
+        self.assertEqual(
+            self.client.async_has_app.await_count,
+            len(const.KNOWN_APPS) + len(const.OTHER_APPS),
+        )
         self.assertEqual(self.coordinator.apps, {"Netflix": "3201907018807"})
         self.coordinator.config_entry.options["apps"] = ["Tube=x.Brew", "111299001912"]
         await self.player.async_select_source("Tube")
@@ -380,6 +407,65 @@ class EntityTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.player.source_list[2:], ["Tube", "YouTube"])
         self.coordinator.config_entry.options["apps"] = []
         self.assertEqual(self.coordinator.apps, {})
+
+    async def open_app(self, visible=None, brew=False, active=None):
+        """Update with the given state of apps and return the reported name."""
+        self.visible = visible
+        self.running = {BREW} if brew else set()
+        await self.update(tv_input("TV"), tv_input("HDMI3", active == "HDMI3"))
+        return self.player.app_name
+
+    async def test_open_app(self):
+        self.client.async_has_app.side_effect = lambda app: app != BREW
+        self.assertIsNone(await self.open_app())
+        self.assertEqual(await self.open_app(NETFLIX), "Netflix")
+        self.assertEqual((self.player.app_id, self.player.source), (NETFLIX, "TV"))
+        # The same app is found at once.
+        count = self.client.async_get_app.await_count
+        await self.open_app(NETFLIX)
+        self.assertEqual(self.client.async_get_app.await_count, count + 1)
+        self.assertEqual(await self.open_app(BROWSER), "Browser")
+        self.assertNotIn("Browser", self.player.source_list)
+        # Nothing is read while an HDMI input is on screen.
+        count = self.client.async_get_app.await_count
+        self.assertIsNone(await self.open_app(BROWSER, active="HDMI3"))
+        self.assertEqual(self.client.async_get_app.await_count, count)
+        await self.open_app(BROWSER)
+        await self.update(power_on=False)
+        self.assertIsNone(self.player.app_name)
+
+    async def test_open_app_failure(self):
+        self.assertEqual(await self.open_app(NETFLIX), "Netflix")
+        self.client.async_get_app.side_effect = client.TizenConnectionError
+        self.assertEqual(await self.open_app(NETFLIX), "Netflix")
+        self.assertEqual((self.player.state, self.player.source), ("on", "TV"))
+
+    async def test_tizenbrew(self):
+        self.client.async_has_app.side_effect = None
+        self.coordinator.config_entry.options["apps"] = [f"Tube={BREW}"]
+        # Running since before the start, it may be in the background.
+        self.assertIsNone(await self.open_app(brew=True))
+        self.assertIsNone(await self.open_app())
+        self.assertEqual(await self.open_app(brew=True), "Tube")
+        self.assertEqual(await self.open_app(brew=True), "Tube")
+        # Another app was opened and closed.
+        self.assertEqual(await self.open_app(NETFLIX, brew=True), "Netflix")
+        self.assertIsNone(await self.open_app(brew=True))
+        # Opened from Home Assistant while it was in the background.
+        await self.player.async_select_source("Tube")
+        self.assertEqual(self.player.app_name, "Tube")
+        self.assertIsNone(await self.open_app())
+        # It started while the previous app was still reported.
+        await self.open_app(NETFLIX)
+        self.assertEqual(await self.open_app(NETFLIX, brew=True), "Netflix")
+        self.assertEqual(await self.open_app(brew=True), "Tube")
+        self.assertIsNone(await self.open_app(brew=True, active="HDMI3"))
+        self.assertIsNone(await self.open_app(brew=True))
+        # Opened right after the TV was turned on, or it stayed in the background.
+        await self.update(power_on=False)
+        self.assertEqual(await self.open_app(brew=True), "Tube")
+        self.assertEqual(await self.open_app(NETFLIX, brew=True), "Netflix")
+        self.assertIsNone(await self.open_app(brew=True))
 
     def test_parse_app(self):
         self.assertEqual(const.parse_app("3201907018807"), ("Netflix", "3201907018807"))

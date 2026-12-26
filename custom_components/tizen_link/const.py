@@ -13,6 +13,9 @@ INPUT_TV = "TV"
 CONF_APPS = "apps"
 CONF_VOLUME_ENTITY = "volume_entity"
 
+# The TV never reports this app as visible, only as running.
+TIZENBREW = "xvvl3S1bvH.TizenBrewStandalone"
+
 # Apps looked for on the TV; others can be added in the options.
 KNOWN_APPS = {
     "111299001912": "YouTube",
@@ -20,10 +23,19 @@ KNOWN_APPS = {
     "3201901017640": "Disney+",
     "3201910019365": "Prime Video",
     "3201606009684": "Spotify",
-    "xvvl3S1bvH.TizenBrewStandalone": "TizenBrew",
+    TIZENBREW: "TizenBrew",
     # Jellyfin from the Samsung store, then the version installed from GitHub.
     "3202007021208": "Jellyfin",
     "AprZAARz4r.Jellyfin": "Jellyfin",
+}
+
+# Apps that are recognized when they are open, but not offered as sources.
+OTHER_APPS = {
+    "3202010022079": "Browser",
+    "111299002227": "Voyo.sk",
+    "3202112026134": "JOJ Play",
+    "3201803015870": "Skylink SK",
+    "3202112026016": "Prima+",
 }
 
 

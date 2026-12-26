@@ -39,8 +39,9 @@ SOURCE_PREFIX = "s/source.layer."
 IGNORED_LAYERS = {"dlna"}
 
 REQUEST_TIMEOUT = 6.0
-# The volume is not essential, it must not delay the rest.
+# The volume and the open app are not essential, they must not delay the rest.
 VOLUME_TIMEOUT = 2.0
+APP_TIMEOUT = 2.0
 # The TV answers only after the user confirms the pairing prompt.
 PAIRING_TIMEOUT = 35.0
 MAC_PATTERN = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
@@ -95,6 +96,18 @@ class TvVolume:
 
     level: int
     muted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TvApp:
+    """State of an app.
+
+    `visible` belongs to the app opened last; some apps keep it on the home
+    screen. `running` is also true for apps in the background or preloaded.
+    """
+
+    running: bool
+    visible: bool
 
 
 def parse_info(payload: Any) -> TvInfo:
@@ -234,22 +247,37 @@ class TizenClient:
 
     async def async_has_app(self, app_id: str) -> bool:
         """Tell whether an app is installed; it does not need pairing."""
-        return await self._async_app("GET", app_id) == 200
+        return (await self._async_app("GET", app_id))[0] == 200
+
+    async def async_get_app(self, app_id: str) -> TvApp | None:
+        """Read the state of an app, None when it is not installed."""
+        status, body = await self._async_app("GET", app_id, APP_TIMEOUT)
+        if status == 404:
+            return None
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = None
+        if status != 200 or not isinstance(payload, dict):
+            raise TizenCommandError(f"Unexpected state of an app (status {status})")
+        return TvApp(payload.get("running") is True, payload.get("visible") is True)
 
     async def async_launch_app(self, app_id: str) -> None:
         """Open an app."""
-        status = await self._async_app("POST", app_id)
+        status, _ = await self._async_app("POST", app_id)
         if status != 200:
             raise TizenCommandError(f"The app was not opened (status {status})")
 
-    async def _async_app(self, method: str, app_id: str) -> int:
+    async def _async_app(
+        self, method: str, app_id: str, timeout: float | None = None
+    ) -> tuple[int, bytes]:
         try:
             async with self._session.request(
                 method,
                 f"{self._rest_url}applications/{quote(app_id, safe='')}",
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
+                timeout=aiohttp.ClientTimeout(total=timeout or REQUEST_TIMEOUT),
             ) as response:
-                return response.status
+                return response.status, await response.read()
         except (aiohttp.ClientError, OSError, TimeoutError):
             raise TizenConnectionError(f"{self._host} is not reachable") from None
 

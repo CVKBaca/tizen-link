@@ -110,6 +110,22 @@ class TizenMediaPlayer(TizenLinkEntity, MediaPlayerEntity):
             return SOURCE_HDMI
         return current
 
+    @property
+    def app_id(self) -> str | None:
+        """Return the identifier of the app opened last."""
+        app = self.coordinator.data.app
+        return app.app_id if app else None
+
+    @property
+    def app_name(self) -> str | None:
+        """Return the name of the app opened last."""
+        app = self.coordinator.data.app
+        return app.name if app else None
+
+    async def _async_launch(self, app_id: str) -> None:
+        await self.coordinator.client.async_launch_app(app_id)
+        self.coordinator.app_launched(app_id)
+
     async def async_select_source(self, source: str) -> None:
         """Switch to an input or open an app."""
         if source == INPUT_TV:
@@ -121,7 +137,7 @@ class TizenMediaPlayer(TizenLinkEntity, MediaPlayerEntity):
                 self.coordinator.client.async_select_input(source_id)
             )
         elif app_id := self.coordinator.apps.get(source):
-            await self._async_switch(self.coordinator.client.async_launch_app(app_id))
+            await self._async_switch(self._async_launch(app_id))
         else:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

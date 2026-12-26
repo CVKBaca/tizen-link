@@ -17,7 +17,18 @@ integration and my TV, a Samsung QE85QN85D:
 **Media player** with the power state, turning on and off, the volume and these sources:
 
 - `TV` and `HDMI` (with port numbers if the TV has more HDMI devices)
-- apps; the selected source stays `TV` while an app is open, the TV does not reliably tell which one it is
+- apps; the selected source stays `TV` while an app is open
+
+The attributes `app_name` and `app_id` tell which app is open while the TV shows its own content:
+
+- it is the app opened last; some apps are reported also on the home screen, until they are closed or another one
+  is opened
+- recognized are the apps in the options and several others (YouTube, Netflix, Disney+, Prime Video, Spotify,
+  Jellyfin, Browser, Voyo.sk, JOJ Play, Skylink SK, Prima+), if they were installed when Home Assistant started
+- TizenBrew is only an estimate, the TV does not report it like other apps: it is shown from its start until
+  another app is opened. It is missing after a return to TizenBrew running in the background, unless it was
+  opened from Home Assistant. If it stayed in the background while the TV was off, it is shown after turning
+  the TV on until something else is opened
 
 **Remote** that sends keys, for example `KEY_HOME`, with `remote.send_command`.
 
@@ -51,6 +62,7 @@ opposite state. If the TV does not turn on, a Wake-on-LAN packet follows. Turnin
 ## How it works
 
 - `http://<tv>:8001/api/v2/` tells whether the TV is on
+- `applications/<identifier>` at the same address opens an app and tells whether it is the one opened last
 - the `com.samsung.tv.mobilebff` WebSocket channel on port 8002 lists the inputs and the active one
 - DLNA on port 9197 reads and sets the volume
 

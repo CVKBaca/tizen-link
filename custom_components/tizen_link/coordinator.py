@@ -29,8 +29,11 @@ from .const import (
     CONF_APPS,
     CONF_VOLUME_ENTITY,
     DOMAIN,
+    INPUT_TV,
     KNOWN_APPS,
+    OTHER_APPS,
     SCAN_INTERVAL,
+    TIZENBREW,
     parse_app,
 )
 
@@ -50,12 +53,21 @@ type TizenLinkConfigEntry = ConfigEntry[TizenLinkCoordinator]
 
 
 @dataclass(frozen=True, slots=True)
+class OpenApp:
+    """The app opened last."""
+
+    app_id: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class TizenLinkData:
     """State of the TV; inputs are None when they could not be read."""
 
     power_on: bool
     inputs: tuple[TvInput, ...] | None = ()
     volume: TvVolume | None = None
+    app: OpenApp | None = None
 
 
 class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
@@ -84,6 +96,11 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
         self._info_failures = 0
         self._input_failures = 0
         self._apps_checked = False
+        # Names of the installed apps by identifier.
+        self._installed: dict[str, str] = {}
+        self._visible_app: str | None = None
+        self._tizenbrew_running: bool | None = None
+        self._tizenbrew_open = False
         self._volume_skip = 0
         self._power_lock = asyncio.Lock()
 
@@ -111,12 +128,66 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
         if self._apps_checked:
             return
         try:
-            found = [i for i in KNOWN_APPS if await self.client.async_has_app(i)]
+            # The names chosen in the options win.
+            names = KNOWN_APPS | OTHER_APPS | {i: name for name, i in self.apps.items()}
+            installed = {
+                app_id: name
+                for app_id, name in names.items()
+                if await self.client.async_has_app(app_id)
+            }
         except TizenError as err:
             _LOGGER.debug("Apps were not read: %s", err)
             return
         self._apps_checked = True
-        self._save(CONF_APPS, found)
+        self._installed = installed
+        self._save(CONF_APPS, [i for i in KNOWN_APPS if i in installed])
+
+    @callback
+    def app_launched(self, app_id: str) -> None:
+        """Remember that TizenBrew was opened, it may have been in the background."""
+        if app_id == TIZENBREW:
+            self._tizenbrew_running = False
+
+    async def _async_find_visible(self) -> str | None:
+        # Only one app is visible; the previous one is the most likely.
+        for app_id in sorted(self._installed, key=lambda i: i != self._visible_app):
+            if app_id != TIZENBREW:
+                app = await self.client.async_get_app(app_id)
+                if app and app.visible:
+                    return app_id
+        return None
+
+    async def _async_read_app(self, inputs: tuple[TvInput, ...]) -> OpenApp | None:
+        """Return the app opened last, while the TV shows its own content.
+
+        TizenBrew is never reported as visible. It is considered open since it
+        started until another app is opened.
+        """
+        if any(item.active and item.port != INPUT_TV for item in inputs):
+            self._visible_app = None
+            self._tizenbrew_open = False
+            return None
+        try:
+            visible = await self._async_find_visible()
+            tizenbrew = (
+                await self.client.async_get_app(TIZENBREW)
+                if TIZENBREW in self._installed
+                else None
+            )
+        except TizenError as err:
+            _LOGGER.debug("The open app was not read: %s", err)
+            return self.data.app if self.data else None
+        running = tizenbrew is not None and tizenbrew.running
+        if not running:
+            self._tizenbrew_open = False
+        elif self._tizenbrew_running is False:
+            self._tizenbrew_open = True
+        elif visible and visible != self._visible_app:
+            self._tizenbrew_open = False
+        self._tizenbrew_running = running
+        self._visible_app = visible
+        app_id = visible or (TIZENBREW if self._tizenbrew_open else None)
+        return OpenApp(app_id, self._installed[app_id]) if app_id else None
 
     async def _async_read_volume(self) -> TvVolume | None:
         if self.config_entry.options.get(CONF_VOLUME_ENTITY):
@@ -209,6 +280,9 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
 
         if info is None or not info.power_on:
             self._input_failures = 0
+            self._visible_app = None
+            # An app found running after the TV is turned on was just opened.
+            self._tizenbrew_running = self._tizenbrew_open = False
             await self.client.async_close()
             return TizenLinkData(power_on=False)
 
@@ -234,5 +308,8 @@ class TizenLinkCoordinator(DataUpdateCoordinator[TizenLinkData]):
             if item.active and item.port.startswith("HDMI"):
                 self._last_hdmi = item.source_id
         return TizenLinkData(
-            power_on=True, inputs=inputs, volume=await self._async_read_volume()
+            power_on=True,
+            inputs=inputs,
+            volume=await self._async_read_volume(),
+            app=await self._async_read_app(inputs),
         )
